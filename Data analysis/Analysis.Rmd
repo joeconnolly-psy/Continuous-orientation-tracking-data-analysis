@@ -1,0 +1,219 @@
+---
+title: "Analysis"
+author: "Joe"
+date: "2025-05-21"
+output: html_document
+---
+
+Load libraries and files
+```{r}
+library(tidyverse)
+p1 <- read.csv("tracking_data_P1.csv")
+#p1c1 <- read.csv("tracking_data_P1C1.csv")
+#p1c2 <- read.csv("tracking_data_P1C2.csv")
+#p1c3 <- read.csv("tracking_data_P1C3.csv")
+#p2c1 <- read.csv("tracking_data_P2C1.csv")
+#p2c2 <- read.csv("tracking_data_P2C2.csv")
+#p2c3 <- read.csv("tracking_data_P2C3.csv")
+
+participant_data <- list(P1 = p1) # add more per participant
+```
+
+function to fix data
+```{r}
+correctjoystick <- function(angle_vector){
+  disc_indices <- which(abs(diff(angle_vector)) > 100) #find discontinuities in data 
+  num_discontinuities <- length(disc_indices) #count them 
+  corrected_vector <- angle_vector #copy the vector of responses 
+
+  if (num_discontinuities>0) { #skip if no discontinuiries
+    for (i in seq(1, num_discontinuities, 2)) { 
+      #we take every OTHER discontinuity (i.e. each beginning of a   disconnected period, skipping the ends)
+      # Current discontinuity index
+      current_disc <- disc_indices[i] #find where it is
+    
+      # Find the next range to correct
+      if (i < num_discontinuities) {
+        # If there's another discontinuity, correct up to that point
+        next_disc <- disc_indices[i+1]
+        range_to_correct <- (current_disc + 1):next_disc
+      } else {
+        # If this is the last discontinuity, correct to the end of the vector
+        range_to_correct <- (current_disc + 1):length(angle_vector)
+      }
+    
+      # Determine whether to add or subtract 180
+      # Based on the direction of the discontinuity
+      if ((angle_vector[current_disc])> (angle_vector[current_disc+1])) {
+        # If jump is positive, subtract 360
+        corrected_vector[range_to_correct] <- corrected_vector[range_to_correct] + 360
+      } else {
+        # If jump is negative, add 360
+        corrected_vector[range_to_correct] <- corrected_vector[range_to_correct] - 360
+      }
+    }
+  }
+  return(corrected_vector)
+}
+```
+
+visualize the data in a line chart 
+```{r}
+line_chart <- function(data){
+  data_long <- data %>%
+    pivot_longer(cols = Bar1:Bar16,
+                 names_to = "Bars",
+                 values_to = "Orientation")
+  ggplot(data = data_long, mapping = aes(x = Frame, y = Orientation, group = Bars)) +
+    geom_line(aes(colour = Bars)) +
+    geom_line(data = data_long, mapping = aes(x = Frame, y = JoystickAngle), linewidth = 1.5, linetype = 2)+
+    geom_line(data = data_long, mapping = aes(x = Frame, y = mean_ori), linewidth = 1.5, linetype = 2, color = "red")+
+    theme_minimal()+
+    labs(x = "Frames (60Hz)",
+         y = "Orientation of bars",
+         colour = "Bars",
+         title = "Orientation of each bar per frame",
+         subtitle = "With participant's response (black dashed line) & mean orientation (red dashed line)")
+}
+```
+
+Cross-correlations (combined calculate_ccf with the for loop to call it)
+```{r}
+
+calculate_ccf <- function(x, y, max_lag = 900) {
+    ccf_result <- ccf(x, y, lag.max = max_lag, plot = FALSE)
+    max_index <- which.max(abs(ccf_result$acf))
+    list(max_corr = ccf_result$acf[max_index],
+      lag = ccf_result$lag[max_index])
+}
+
+response_ccfs <- function(data, n_bars = 16, max_lag = 900) {
+  results_list <- vector("list", n_bars)
+  for (i in 1:n_bars) {
+    bar_col <- paste0("Bar", i)
+    ccf_result <- calculate_ccf(data[[bar_col]], data$JoystickAngle, max_lag = max_lag)
+    results_list[[i]] <- data.frame(Bar = bar_col,
+      MaxCorrelation = ccf_result$max_corr,
+      Lag = ccf_result$lag,
+      stringsAsFactors = FALSE)
+  }
+  
+  result_df <- do.call(rbind, results_list)
+  return(result_df)
+}
+```
+
+Plot cross-correlations 
+```{r}
+heatmap <- function(data, label){
+  data <- data %>%
+  mutate(posx=rep(c(1,2,3,4),4), 
+         posy=rep(c(1,2,3,4), each=4))
+  
+  p1 <- ggplot(data, aes(x=posx, y=posy, fill = MaxCorrelation)) +
+    geom_tile() +
+    scale_fill_gradient(low = "blue", high = "orange") +
+    theme_minimal() +
+    labs(title = "Peak correlation of each bar with the participant's response") +
+    labs(subtitle = label)
+  
+   p2 <- ggplot(data, aes(x=posx, y=posy, fill = Lag)) +
+    geom_tile() +
+    scale_fill_gradient(low = "green", high = "red") +
+    theme_minimal() +
+    labs(title = "Lag of each bar from the participant's response") +
+    labs(subtitle = label)
+   
+   print(p1)
+   print(p2)
+}
+```
+
+testing integration
+```{r}
+integration <- function(data){
+  bar_ccf_results <- data.frame(Num_bars = integer(), # creates a data frame for the results
+                                MaxCorrelation = numeric(),
+                                Lag = integer())
+  for (i in 1:16) {
+    r_cols <- data %>%
+      select(sample(contains("Bar"), i)) # selects random bars
+    mean_ori <- rowMeans(r_cols) # calculates the mean of the bars selected
+    bar_ccf <- ccf(mean_ori, data$JoystickAngle, lag.max = 900, plot = FALSE) #performs a ccf
+    max_corr <- max(bar_ccf$acf)
+    max_lag <- bar_ccf$lag[which.max(abs(bar_ccf$acf))]
+    bar_ccf_results <- rbind(bar_ccf_results, data.frame(Num_Bars = i,
+                                                 Max_Correlation = max_corr,
+                                                 Lag = max_lag))
+  }
+  return(bar_ccf_results)
+}
+```
+
+One function to call them all
+```{r}
+analyze_data <- function(full_data, trial_no, label) {
+  data <- full_data %>% # separates data by trial number
+    filter(TrialNo == trial_no)
+  if (is.null(label)) {
+    label <- paste0("Trial ", trial_no)
+  }
+  
+  data %>%
+    filter(Frame > 60) # removes the first second of data
+  
+  joystick <- data$JoystickAngle # corrects the joystick angle 
+  response_corrected <- correctjoystick(joystick)
+  data <- data %>%
+    mutate(JoystickAngle = response_corrected) %>%
+    mutate(mean_ori = rowMeans(select(., Bar1:Bar16))) # calculates the average orientation of the bars
+  
+  print(line_chart(data)) # visualizes the orientation of the bars
+  
+  ccf_results <- response_ccfs(data) # cross correlates each bar with the participant's response
+  heatmap(ccf_results, label)
+  
+  bar_ccf <- integration(data) # tests integration
+  print(ggplot(bar_ccf, aes(x = Num_Bars, y = Max_Correlation)) +
+    geom_bar(stat = "identity", fill = "steelblue") +
+    theme_minimal() +
+    labs(title = paste("Integration test (", label, ")", sep = ""),
+         x = "No. bars integrated",
+         y = "X-Correlation with Joystick Angle"))
+
+  return(list(data = data,
+              ccf_results = ccf_results,
+              bar_ccf = bar_ccf))
+}
+```
+
+a function to deal with multiple participants
+```{r}
+analyze_all_participants <- function(participant_list) {
+  all_results <- list()
+
+  for (participant_name in names(participant_list)) {
+    participant_data <- participant_list[[participant_name]]
+    trial_nos <- unique(participant_data$TrialNo)
+
+    participant_results <- list()
+
+    for (trial_no in trial_nos) {
+      label <- paste0(participant_name, "_T", trial_no)
+      cat("Processing:", label, "\n")
+      result <- analyze_data(participant_data, trial_no = trial_no, label = label)
+      participant_results[[paste0("Trial_", trial_no)]] <- result
+    }
+
+    all_results[[participant_name]] <- participant_results
+  }
+
+  return(all_results)
+}
+```
+
+
+```{r}
+results <- analyze_all_participants(participant_data)
+```
+
